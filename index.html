@@ -526,6 +526,11 @@ input,textarea{-webkit-user-select:text;user-select:text}
 (function(){
   if(window.claude||!window.Peer)return;
   window.__YOOSUNG_P2P__=true;
+  try{const ua=navigator.userAgent;
+    if(/KAKAOTALK/i.test(ua)&&!sessionStorage.getItem('yoosung-out')){sessionStorage.setItem('yoosung-out','1');location.href='kakaotalk://web/openExternal?url='+encodeURIComponent(location.href)}
+    window.__INAPP__=/KAKAOTALK|Instagram|FBAN|FBAV|NAVER|Line\/|everytimeApp|DaumApps/i.test(ua);
+  }catch(e){}
+  const setState=s=>{window.__p2pState=s;try{dispatchEvent(new CustomEvent('p2pstate',{detail:s}))}catch(e){}};
   let uid='';
   try{uid=sessionStorage.getItem('yoosung-uid')||''}catch(e){}
   if(!uid){uid='u'+Math.random().toString(36).slice(2,10);try{sessionStorage.setItem('yoosung-uid',uid)}catch(e){}}
@@ -560,7 +565,8 @@ input,textarea{-webkit-user-select:text;user-select:text}
         const gone=()=>{conns.delete(c.peer);if(peers.delete(c.peer)){broadcast();fire()}};
         c.on('close',gone);c.on('error',gone);
       });
-      p.on('disconnected',()=>{if(!left)try{p.reconnect()}catch(e){restart(1500)}});
+      setState('hub');
+      p.on('disconnected',()=>{if(left)return;setState('retrying');try{p.reconnect()}catch(e){}setTimeout(()=>{if(!left&&peer===p&&(p.disconnected||p.destroyed))restart(0)},3000)});
     }
     function asClient(){
       const p=new Peer(OPTS);peer=p;
@@ -568,33 +574,37 @@ input,textarea{-webkit-user-select:text;user-select:text}
         myPeer=id;fire();
         const c=p.connect(hubId,{reliable:true});hubConn=c;
         openT=setTimeout(()=>{if(!c.open){reset();restart(1500)}},7000);
-        c.on('open',()=>{clearTimeout(openT);sendMine()});
+        c.on('open',()=>{clearTimeout(openT);setState('joined');sendMine()});
         c.on('data',d=>{if(!d||d.t!=='s'||!Array.isArray(d.all))return;
           peers.clear();for(const x of d.all){if(!x||x.peer===myPeer||typeof x.presence!=='object')continue;peers.set(x.peer,{peer:x.peer,by:x.by||null,presence:x.presence,updatedAt:x.updatedAt||Date.now()})}fire()});
         const gone=()=>{if(left)return;peers.clear();fire();reset();restart(2000)};
         c.on('close',gone);c.on('error',gone);
       });
-      p.on('error',e=>{if(left)return;reset();restart(e&&e.type==='peer-unavailable'?2000:3000)});
-      p.on('disconnected',()=>{if(!left)try{p.reconnect()}catch(e){restart(2000)}});
+      p.on('error',e=>{if(left)return;setState(e&&e.type==='peer-unavailable'?'nohost':'retrying');reset();restart(e&&e.type==='peer-unavailable'?2000:3000)});
+      p.on('disconnected',()=>{if(left)return;setState('retrying');try{p.reconnect()}catch(e){restart(2000)}});
     }
     function start(){
-      if(left)return;reset();
+      if(left)return;reset();setState('connecting');
       const p=new Peer(hubId,OPTS);peer=p;let decided=false;
       p.on('open',()=>{decided=true;asHub(p)});
       p.on('error',e=>{
         if(left)return;
         if(!decided&&e&&e.type==='unavailable-id'){decided=true;try{p.destroy()}catch(x){}peer=null;asClient();return}
         if(!decided){decided=true;reset();restart(3000);return}
-        if(e&&(e.type==='network'||e.type==='server-error'||e.type==='socket-error'))restart(3000);
+        if(hub){setState('retrying');restart(e&&e.type==='unavailable-id'?300:2000)}
+        else if(e&&(e.type==='network'||e.type==='server-error'||e.type==='socket-error'))restart(3000);
       });
     }
+    const wake=()=>{if(left||document.visibilityState!=='visible')return;
+      if(!peer||peer.destroyed||peer.disconnected||(!hub&&!(hubConn&&hubConn.open)))restart(0)};
+    document.addEventListener('visibilitychange',wake);addEventListener('online',wake);addEventListener('pageshow',wake);
     start();
     return{
       presence:async patch=>{for(const k in patch){if(patch[k]===null)delete pres[k];else pres[k]=JSON.parse(JSON.stringify(patch[k]))}
         if(hub)broadcast();else sendMine();fire()},
       onPeers:(cb)=>{subs.add(cb);setTimeout(()=>{try{cb({peers:snap()})}catch(e){}},0);return()=>subs.delete(cb)},
       peers:()=>snap(),
-      leave:async()=>{left=true;clearTimeout(restartT);reset();subs.clear()}
+      leave:async()=>{left=true;clearTimeout(restartT);document.removeEventListener('visibilitychange',wake);reset();subs.clear();setState('off')}
     };
   }
   const base={presence:async()=>{},onPeers:()=>()=>{},peers:()=>[{peer:'local',by:uid,isMe:true,sameTab:true,kind:'viewer',presence:{}}],join:async n=>makeRoom(n)};
@@ -1608,7 +1618,7 @@ function onNet(){
   }
   if(NET.role==='client'){
     const h=NET.peersNow.filter(p=>p.presence.role==='host').sort((x,y)=>(y.updatedAt||0)-(x.updatedAt||0))[0];
-    if(!h){if(NET.hostPeer||T){NET.hostGone=true;if(T&&T.P)render();else{$('#lobmsg').textContent='방장 연결이 끊겼어. 돌아오면 이어서 쳐.'}}else $('#lobmsg').textContent='이 코드의 방을 찾는 중';drawLobby();return}
+    if(!h){if(NET.hostPeer||T){NET.hostGone=true;if(T&&T.P)render();else{$('#lobmsg').textContent='방장 연결이 끊겼어. 돌아오면 이어서 쳐.'}}else $('#lobmsg').textContent=Date.now()-(NET.seek||0)>12000?'방을 못 찾았어. 코드가 맞는지, 방장 폰 화면이 켜져 있는지 봐 줘. 그래도 안 되면 와이파이로 바꿔서 다시 들어와.':'이 코드의 방을 찾는 중';drawLobby();return}
     NET.hostGone=false;NET.hostPeer=h.peer;NET.hostPk=h.presence.pk;
     const g=h.presence.g;
     if(!g||typeof g!=='object'){drawLobby();return}
@@ -1634,14 +1644,15 @@ async function netCreate(){
   NET.name=($('#nick').value||'').trim().slice(0,10)||(NET.owner?'남유성':'손님');st.nick=NET.name;save();
   if(!await netInit())return netFail();
   await genKeys();NET.role='host';T=null;
-  const code=String(1000+Math.floor(Math.random()*9000));await joinCode(code);remember('host');publishLobby();showLobby(true);
+  const code=String(1000+Math.floor(Math.random()*9000));await joinCode(code);remember('host');publishLobby();showLobby(true);wake();
+  if(window.__YOOSUNG_P2P__)$('#netnote').textContent='코드를 보내고 나면 이 화면으로 돌아와 있어 줘. 방장 폰이 잠기거나 다른 앱에 오래 있으면 친구들 연결이 끊겨. 돌아오면 다시 붙어.';
 }
 async function netJoin(codeIn){
   const code=String(codeIn||$('#code').value||'').replace(/\D/g,'').slice(0,4);if(code.length!==4){$('#code').focus();return}
   NET.name=($('#nick').value||'').trim().slice(0,10)||st.nick||'손님';st.nick=NET.name;save();
   if(!await netInit())return netFail();
   await genKeys();NET.role='client';T=null;
-  await joinCode(code);remember('client');
+  NET.seek=Date.now();await joinCode(code);remember('client');wake();
   Rm().presence({role:'player',code,name:NET.name,pk:NET.pk,act:null,chat:null}).catch(()=>{});
   showLobby(true);
 }
@@ -1853,7 +1864,9 @@ addEventListener('keydown',e=>{
   else if(k==='a'&&!bR.disabled)choose('raise',T.legal(i).max);
 });
 if(APP&&!window.__YOOSUNG_P2P__){$('#mode').hidden=true}
-if(window.__YOOSUNG_P2P__)$('#netnote').textContent='계정은 필요 없어. 방을 만들고 친구한테 이 페이지 주소랑 방 코드 네 자리를 알려 주면 돼.';
+if(window.__YOOSUNG_P2P__)$('#netnote').textContent=window.__INAPP__?'카톡이나 인스타 안에서 열면 연결이 잘 안 돼. 오른쪽 위 메뉴에서 사파리나 크롬으로 열어 줘.':'계정은 필요 없어. 방을 만들고 친구한테 이 페이지 주소랑 방 코드 네 자리를 알려 주면 돼.';
+setInterval(()=>{if(NET.role==='client'&&!T&&!NET.hostPeer)onNet()},2000);
+addEventListener('p2pstate',e=>{if(NET.role==='client'&&e.detail==='retrying'&&T&&T.P){NET.hostGone=true;render()}});
 /* ---------- mobile: wake lock, pause, fold gesture, pull-down sheets ---------- */
 let WL=null;
 async function wake(){try{if(navigator.wakeLock&&document.visibilityState==='visible'&&(!WL||WL.released))WL=await navigator.wakeLock.request('screen')}catch(e){}}
